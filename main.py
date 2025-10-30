@@ -11,7 +11,6 @@ import os
 import sqlite3
 import time
 import asyncio
-import html
 from datetime import datetime
 from dotenv import load_dotenv
 
@@ -19,7 +18,8 @@ load_dotenv()
 
 # --- Configuration ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
-ADMIN_IDS = {2076441468}
+ADMIN_IDS_STR = os.environ.get("ADMIN_IDS", "")
+ADMIN_IDS = {int(admin_id) for admin_id in ADMIN_IDS_STR.split(",") if admin_id}
 REFERRAL_THRESHOLD = 3
 
 # --- Database Setup ---
@@ -244,7 +244,7 @@ async def refer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tier_rewards = {
         0: {"name": "Bronze", "next_referrals": 3, "reward": "Unlock Gender Filter"},
         1: {"name": "Silver", "next_referrals": 10, "reward": "Unlock Icebreaker feature"},
-        2: {"name": "Gold", "next_referrals": 25, "reward": "Custom Bot Theme"},
+        2: {"name": "Gold", "next_referrals": 25, "reward": "Special Badge 🏆"},
         3: {"name": "Platinum", "reward": "You are a top referrer!"}
     }
 
@@ -348,16 +348,6 @@ async def icebreaker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await (await get_reply(update)).reply_text(f"Here's an icebreaker for your chat:\n\n_{random_icebreaker}_", parse_mode="Markdown")
 
-async def theme(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    user_tier = db_fetchone("SELECT referral_tier FROM users WHERE user_id = ?", (user_id,))[0]
-
-    if user_tier < 3:
-        await (await get_reply(update)).reply_text("🎨 This is a premium feature for Gold Tier members. Refer more friends to unlock it!")
-        return
-
-    await (await get_reply(update)).reply_text("🎨 Custom theme feature is coming soon! Thanks for being a top referrer.")
-
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if uid not in active_chats:
@@ -392,7 +382,6 @@ async def post_init(application: telegram.ext.Application):
         BotCommand("stop", "🚫 Stop the current chat"),
         BotCommand("refer", "🤝 Refer friends"),
         BotCommand("icebreaker", "❄️ Get a conversation starter"),
-        BotCommand("theme", "🎨 Change your bot theme"),
     ]
     await application.bot.set_my_commands(user_commands)
 
@@ -424,7 +413,6 @@ def main():
     app.add_handler(CommandHandler("next", next_chat))
     app.add_handler(CommandHandler("refer", refer))
     app.add_handler(CommandHandler("icebreaker", icebreaker))
-    app.add_handler(CommandHandler("theme", theme))
     # NEW: Add handlers for admin commands
     app.add_handler(CommandHandler("stats", stats))
     # The broadcast handler was missing, adding it back
