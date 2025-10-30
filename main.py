@@ -13,9 +13,12 @@ import time
 import asyncio
 import html
 from datetime import datetime
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # --- Configuration ---
-BOT_TOKEN = "7466135203:AAEmRO7RyrmL3VW-lBt2L2xFKJBELUocTr4"
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 ADMIN_IDS = {2076441468}
 REFERRAL_THRESHOLD = 3
 
@@ -41,6 +44,12 @@ def init_db():
         print("Database updated: Added 'join_date' column to users table.")
     except sqlite3.OperationalError:
         pass # Column already exists
+
+    try:
+        cur.execute("ALTER TABLE users ADD COLUMN referral_tier INTEGER DEFAULT 0")
+        print("Database updated: Added 'referral_tier' column to users table.")
+    except sqlite3.OperationalError:
+        pass
 
     con.commit()
     con.close()
@@ -120,10 +129,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 db_execute("UPDATE users SET referred_by = ? WHERE user_id = ?", (referrer_id, user_id))
                 db_execute("UPDATE users SET referral_count = referral_count + 1 WHERE user_id = ?", (referrer_id,))
                 try:
-                    new_count = db_fetchone('SELECT referral_count FROM users WHERE user_id = ?', (referrer_id,))[0]
+                    user_data = db_fetchone('SELECT referral_count, referral_tier FROM users WHERE user_id = ?', (referrer_id,))
+                    new_count = user_data[0]
+                    current_tier = user_data[1]
+
                     await context.bot.send_message(chat_id=referrer_id, text=f"🎉 You have a new referral! Your total is now {new_count}.")
-                    if new_count >= REFERRAL_THRESHOLD:
-                         await context.bot.send_message(chat_id=referrer_id, text="Congratulations! You have unlocked the gender filter feature.")
+
+                    # Check for tier updates
+                    new_tier = current_tier
+                    if new_count >= 25 and current_tier < 3:
+                        new_tier = 3
+                        db_execute("UPDATE users SET referral_tier = ? WHERE user_id = ?", (new_tier, referrer_id))
+                        await context.bot.send_message(chat_id=referrer_id, text="🏆 Wow! You've reached the Gold Tier! You now have a special badge.")
+                    elif new_count >= 10 and current_tier < 2:
+                        new_tier = 2
+                        db_execute("UPDATE users SET referral_tier = ? WHERE user_id = ?", (new_tier, referrer_id))
+                        await context.bot.send_message(chat_id=referrer_id, text="🥈 Awesome! You've reached the Silver Tier and unlocked the Icebreaker feature!")
+                    elif new_count >= 3 and current_tier < 1:
+                        new_tier = 1
+                        db_execute("UPDATE users SET referral_tier = ? WHERE user_id = ?", (new_tier, referrer_id))
+                        await context.bot.send_message(chat_id=referrer_id, text="🥉 Congratulations! You've reached the Bronze Tier and unlocked the gender filter feature.")
+
                 except telegram.error.Forbidden:
                     print(f"Bot was blocked by referrer {referrer_id}")
 
@@ -210,14 +236,36 @@ async def refer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     bot_username = (await context.bot.get_me()).username
     link = f"https://t.me/{bot_username}?start=from_{user.id}"
-    count = db_fetchone("SELECT referral_count FROM users WHERE user_id = ?", (user.id,))[0]
-    await (await get_reply(update)).reply_text(
-        f"💌 Invite your friends to unlock the gender filter!\n\n"
+
+    user_data = db_fetchone("SELECT referral_count, referral_tier FROM users WHERE user_id = ?", (user.id,))
+    count = user_data[0] if user_data else 0
+    tier = user_data[1] if user_data else 0
+
+    tier_rewards = {
+        0: {"name": "Bronze", "next_referrals": 3, "reward": "Unlock Gender Filter"},
+        1: {"name": "Silver", "next_referrals": 10, "reward": "Unlock Icebreaker feature"},
+        2: {"name": "Gold", "next_referrals": 25, "reward": "Custom Bot Theme"},
+        3: {"name": "Platinum", "reward": "You are a top referrer!"}
+    }
+
+    current_tier_info = tier_rewards.get(tier, {"name": "Unknown", "reward": "No more rewards"})
+
+    badge = "🏆" if tier >= 3 else ""
+    text = (
+        f"💌 *Invite Friends & Earn Rewards!*\n\n"
         f"Your referral link:\n`{link}`\n\n"
         f"Total users invited: *{count}*\n"
-        f"You need *{REFERRAL_THRESHOLD}* referrals to get free access.",
-        parse_mode="Markdown"
+        f"Your current tier: *{current_tier_info['name']}* {badge}\n\n"
     )
+
+    if "next_referrals" in current_tier_info:
+        referrals_needed = current_tier_info['next_referrals'] - count
+        if referrals_needed > 0:
+            text += f"Next reward: *{current_tier_info['reward']}* (in {referrals_needed} more referrals)\n"
+        else:
+            text += f"Congratulations! You've unlocked: *{current_tier_info['reward']}*\n"
+
+    await (await get_reply(update)).reply_text(text, parse_mode="Markdown")
 
 async def set_my_gender(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -279,6 +327,37 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "next": await next_chat(update, context)
     elif data == "refer": await refer(update, context)
 
+async def icebreaker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    user_tier = db_fetchone("SELECT referral_tier FROM users WHERE user_id = ?", (user_id,))[0]
+
+    if user_tier < 2:
+        await (await get_reply(update)).reply_text("❄️ This is a premium feature for Silver Tier members. Refer more friends to unlock it!")
+        return
+
+    icebreakers = [
+        "If you could travel anywhere in the world, where would you go?",
+        "What's a movie that you can watch over and over again?",
+        "What's the best piece of advice you've ever received?",
+        "If you could have any superpower, what would it be?",
+        "What's your favorite thing about the city you live in?",
+    ]
+
+    import random
+    random_icebreaker = random.choice(icebreakers)
+
+    await (await get_reply(update)).reply_text(f"Here's an icebreaker for your chat:\n\n_{random_icebreaker}_", parse_mode="Markdown")
+
+async def theme(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    user_tier = db_fetchone("SELECT referral_tier FROM users WHERE user_id = ?", (user_id,))[0]
+
+    if user_tier < 3:
+        await (await get_reply(update)).reply_text("🎨 This is a premium feature for Gold Tier members. Refer more friends to unlock it!")
+        return
+
+    await (await get_reply(update)).reply_text("🎨 Custom theme feature is coming soon! Thanks for being a top referrer.")
+
 async def relay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if uid not in active_chats:
@@ -312,6 +391,8 @@ async def post_init(application: telegram.ext.Application):
         BotCommand("next", "⏭ Find another partner"),
         BotCommand("stop", "🚫 Stop the current chat"),
         BotCommand("refer", "🤝 Refer friends"),
+        BotCommand("icebreaker", "❄️ Get a conversation starter"),
+        BotCommand("theme", "🎨 Change your bot theme"),
     ]
     await application.bot.set_my_commands(user_commands)
 
@@ -342,6 +423,8 @@ def main():
     app.add_handler(CommandHandler("stop", stop))
     app.add_handler(CommandHandler("next", next_chat))
     app.add_handler(CommandHandler("refer", refer))
+    app.add_handler(CommandHandler("icebreaker", icebreaker))
+    app.add_handler(CommandHandler("theme", theme))
     # NEW: Add handlers for admin commands
     app.add_handler(CommandHandler("stats", stats))
     # The broadcast handler was missing, adding it back
